@@ -3,9 +3,10 @@ import { Pool } from "pg";
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
+  ssl: process.env.NODE_ENV === "production" ? { rejectUnauthorized: false } : undefined,
 });
 
-// ================== GET ==================
+// ================== GET ALL ORDERS ==================
 export async function GET() {
   const client = await pool.connect();
   try {
@@ -51,7 +52,7 @@ export async function GET() {
     const result = await client.query(query);
     return NextResponse.json({ success: true, data: result.rows });
   } catch (error: any) {
-    console.error("Error fetching orders:", error);
+    console.error("❌ Error fetching orders:", error);
     return NextResponse.json(
       { success: false, error: error.message },
       { status: 500 }
@@ -61,7 +62,7 @@ export async function GET() {
   }
 }
 
-// ================== POST ==================
+// ================== CREATE ORDER ==================
 export async function POST(req: NextRequest) {
   const client = await pool.connect();
   try {
@@ -84,12 +85,19 @@ export async function POST(req: NextRequest) {
       items = [],
     } = body;
 
+    if (!Array.isArray(items)) {
+      return NextResponse.json(
+        { success: false, error: "Items must be an array" },
+        { status: 400 }
+      );
+    }
+
     await client.query("BEGIN");
 
-    // 🔹 Generate invoice_number otomatis (misal INV-20250829-XXXX)
-    const invoice_number = `INV-${Date.now()}-${Math.floor(
-      Math.random() * 10000
-    )}`;
+    // 🔹 Generate invoice_number otomatis (contoh: INV-20250902-1234)
+    const today = new Date();
+    const dateStr = today.toISOString().split("T")[0].replace(/-/g, ""); // YYYYMMDD
+    const invoice_number = `INV-${dateStr}-${Math.floor(Math.random() * 10000)}`;
 
     // Insert order
     const orderResult = await client.query(
@@ -122,20 +130,22 @@ export async function POST(req: NextRequest) {
     const order = orderResult.rows[0];
 
     // Insert order_items jika ada
-    for (const item of items) {
-      await client.query(
-        `
-        INSERT INTO order_items (order_id, product_id, quantity, price, customizations)
-        VALUES ($1, $2, $3, $4, $5)
-        `,
-        [
-          order.id,
-          item.product_id,
-          item.quantity,
-          item.price,
-          item.customizations ? JSON.stringify(item.customizations) : null,
-        ]
-      );
+    if (items.length > 0) {
+      for (const item of items) {
+        await client.query(
+          `
+          INSERT INTO order_items (order_id, product_id, quantity, price, customizations)
+          VALUES ($1, $2, $3, $4, $5)
+          `,
+          [
+            order.id,
+            item.product_id,
+            item.quantity,
+            item.price,
+            item.customizations ? JSON.stringify(item.customizations) : null,
+          ]
+        );
+      }
     }
 
     // Ambil order terbaru dengan items + product info
@@ -189,7 +199,7 @@ export async function POST(req: NextRequest) {
     });
   } catch (error: any) {
     await client.query("ROLLBACK");
-    console.error("Error creating order:", error);
+    console.error("❌ Error creating order:", error);
     return NextResponse.json(
       { success: false, error: error.message },
       { status: 500 }
